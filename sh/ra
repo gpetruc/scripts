@@ -1,11 +1,11 @@
 #!/bin/bash
 CFG=$1; shift;
 BASE=$(echo $CFG | sed -s 's#\.\(cfg\|cfg\.py\|py\)$##');
-#LOG="$BASE.log.$(date "+%Y.%m.%d-%H.%M.%S")";
 LOG="$BASE.log";
-if [[ "$1" != "" ]] && [[ "$(basename $0)" == "ra" ]]; then 
-    LOG="$BASE.log.$1";
-fi;
+ PY=python
+ if (( $(echo $CMSSW_VERSION | cut -d_ -f2) > 11 )); then
+    PY=python3
+ fi;
 if [[ "$(basename $0)" == "ral" ]]; then
     if test -f $LOG; then
         I=1; 
@@ -14,17 +14,11 @@ if [[ "$(basename $0)" == "ral" ]]; then
     fi;
 fi;
 echo "## cmsRun $*" > $LOG;
-if [[ "${CFG%%.py}.py" == "$CFG" ]]; then
-if python $CFG $*  >> $LOG 2>&1; then
-echo "## cmsRun $*" > $LOG;
-cmsRun $CFG $* 2>&1 | tee -a $LOG;
-~/sh/report $LOG;
+if $PY $CFG $*  >> $LOG 2>&1; then
+    echo "## cmsRun $*" > $LOG;
+    cmsRun $CFG $* 2>&1 | tee -a $LOG;
+    ~/sh/report $LOG;
 else
-cat $LOG
-fi;
-else
-echo "## cmsRun $*" > $LOG;
-cmsRun $CFG $* 2>&1 | tee -a $LOG;
-~/sh/report $LOG;
+    cat $LOG
 fi;
 

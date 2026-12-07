@@ -5,24 +5,33 @@ function r {
  BASE=$(basename $CFG | sed -s 's#\.\(cfg\|cfg\.py\|py\)$##');
  LOG="$BASE.log"
  if [[ "$2" != "" ]]; then LOG="$LOG.$2"; fi
- if [[ "${CFG%%.py}.py" == "$CFG" ]]; then
-    if python $CFG  > $LOG 2>&1; then
-        if [[ "$HOSTNAME" == "pcmssd12" ]]; then
-            ionice -c2 -n7 cmsRun $CFG 2>&1 | tee $LOG;
-        else
-            cmsRun $CFG 2>&1 | tee $LOG;
-        fi;
-        ~/sh/report $LOG;
-    else
-        cat $LOG
-    fi;
+ PY=python
+ if (( $(echo $CMSSW_VERSION | cut -d_ -f2) > 11 )); then
+    PY=python3
+ fi;
+ if $PY $CFG  > $LOG 2>&1; then
+    cmsRun $CFG 2>&1 | tee $LOG;
+    ~/sh/report $LOG;
  else
-     if [[ "$HOSTNAME" == "pcmssd12" ]]; then
-         ionice -c2 -n7 cmsRun $CFG 2>&1 | tee $LOG;
-     else
-         cmsRun $CFG 2>&1 | tee $LOG;
-     fi;
-     ~/sh/report $LOG;
+    cat $LOG
+ fi;
+}
+
+function r8 {
+ CFG=$1
+ BASE=$(basename $CFG | sed -s 's#\.\(cfg\|cfg\.py\|py\)$##');
+ LOG="$BASE.log"
+ if [[ "$2" != "" ]]; then LOG="$LOG.$2"; fi
+ PY=python3
+ if $PY $CFG  > $LOG 2>&1; then
+    if [[ $(rpm --eval %rhel) == "9" ]]; then
+        cmssw-el8 -- "source /cvmfs/cms.cern.ch/cmsset_default.sh; cd $PWD; eval \$(scram runtime -sh); cmsRun $CFG 2>&1 | tee $LOG"
+    else
+        cmsRun $CFG 2>&1 | tee $LOG;
+    fi;
+    ~/sh/report $LOG;
+ else
+    cat $LOG
  fi;
 }
 

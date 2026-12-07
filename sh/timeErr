@@ -1,13 +1,38 @@
-#!/usr/bin/env perl
-use Date::Parse;
+#!/usr/bin/env python3
+import sys
+import re
+from datetime import datetime, timezone, timedelta
 
-my $start = 0, $end = 0;
-while (<>) {
-    if (m/at\s+(\d\d-[A-Z][a-z][a-z]-20\d\d\s+[012]\d:\d\d:\d\d)(?:\.\d+)?\s+([A-Z][A-Z][A-Z]+)/) {
-        my $t = str2time($1);
-        if (($start == 0) || ($t < $start)) { $start = $t; }
-        if (($end   == 0) || ($t > $end  )) { $end   = $t; }
-    }
-}
-my $time = $end - $start;
-print sprintf("Total time: \%d s = \%.1f m = \%.2f h\n", $time, $time/60.0, $time/3600.0);
+# Regex matches: DD-Mmm-20YY HH:MM:SS[.frac]?  ZZZ
+RE = re.compile(r'at\s+(\d\d-[A-Z][a-z][a-z]-20\d\d\s+[012]\d:\d\d:\d\d)(?:\.\d+)?\s+[A-Z][A-Z][A-Z]+')
+
+start = None
+end = None
+
+for line in open(sys.argv[1]) if len(sys.argv) else sys.stdin:
+    m = RE.search(line)
+    if not m:
+        continue
+
+    dt_str = m.group(1)
+    # parse datetime part (e.g. "03-Nov-2025 12:34:56")
+    try:
+        dt = datetime.strptime(dt_str, "%d-%b-%Y %H:%M:%S")
+    except ValueError:
+        # if parsing fails, skip this line
+        continue
+
+    ts = dt.timestamp()
+
+    if start is None or ts < start:
+        start = ts
+    if end is None or ts > end:
+        end = ts
+
+if start is None or end is None:
+    print("Total time: 0 s = 0.0 m = 0.00 h")
+else:
+    total = int(end - start)
+    minutes = total / 60.0
+    hours = total / 3600.0
+    print("Total time: %d s = %.1f m = %.2f h" % (total, minutes, hours))

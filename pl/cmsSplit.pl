@@ -8,8 +8,8 @@ use File::Basename;
 use Cwd;
 
 my $verbose = 1; my $label = ''; 
-my ($dataset,$dbsql,$filelist,$filedir,$castor,$filesperjob,$jobs,$pretend,$args,$evjob,$triangular,$customize,$inlinecustomize,$maxfiles,$maxevents,$skipfiles,$json,$jsonfilter,$fnal,$AAA,$T0,$addparents,$randomize,$cmst3);
-my ($bash,$lsf,$help,$byrun,$bysize,$nomerge,$evperfilejob,$evperfile,$eosoutdir);
+my ($dataset,$dasql,$filelist,$filedir,$castor,$filesperjob,$jobs,$pretend,$args,$evjob,$triangular,$rrb,$customize,$inlinecustomize,$maxfiles,$maxevents,$skipfiles,$json,$jsonfilter,$fnal,$AAA,$T0,$addparents,$randomize,$cmst3);
+my ($bash,$condor,$help,$byrun,$bysize,$nomerge,$evperfilejob,$evperfile,$eosoutdir);
 my $monitor="/afs/cern.ch/user/g/gpetrucc/pl/cmsTop.pl";#"wc -l";
 my $report= "/afs/cern.ch/user/g/gpetrucc/sh/report";   #"grep 'Events total'";
 my $maxsyncjobs = 99;
@@ -21,7 +21,7 @@ my @job2evts;
 
 GetOptions(
     'args'=>\$args,
-    'dbsql=s'=>\$dbsql,
+    'dasql=s'=>\$dasql,
     'dataset=s'=>\$dataset,
     'filelist=s'=>\$filelist,
     'files=s'=>\$filedir,
@@ -37,9 +37,10 @@ GetOptions(
     'bysize'=>\$bysize,
     'monitor-script=s'=>\$monitor,
     'report-script=s'=>\$report,
-    'lsf=s'=>\$lsf,
+    'condor=s'=>\$condor,
     'label=s'=>\$label,
     'triangular'=>\$triangular,
+    'round-robin|rrb'=>\$rrb,
     'events-per-job|ej=i'=>\$evjob,
     'events-per-file-job|efj=i'=>\$evperfilejob,
     'events-per-file|ef=i'=>\$evperfile,
@@ -98,7 +99,7 @@ split_options:
 
 input:
   default:    takes as input the files from the cfg.py
-  --dbsql:    executes DBS query, and takes as input the filenames in the output
+  --dasql:    executes DBS query, and takes as input the filenames in the output
   --dataset:  takes as input the files in the given dataset and available at cern
   --filelist: takes as input the root files contained in this file. 
               it works also if the file contains more columns than the file names (but no more than one filename per line)
@@ -112,8 +113,8 @@ options:
   --pretend: just print out most of what this script should do, and execute nothing.
   --byrun:   split files by run (works faster for prompt reco only, where the run can be inferred by the file name).
   --bash:    creates also a bash script cfg_local.sh that spawns the <N> jobs locally, waits for them and then merges the outputs.
-  --lsf:     creates also a bash script that will submit jobs to the specified LSF queue.
-             warning: this uses my private cmsRun LSF wrapper, it might not work for you.
+  --condor:  creates also a bash script that will submit jobs to condor for the specified duration (e.g. 8h).
+             warning: this uses my private cmsRun condor wrapper, it might not work for you.
   --args:    handle cfg.py files that take command line arguments 
   --label:   rename all intermediate and output files, inserting an extra "_<label>" before "_job<N>", "_local" & so on...
    --triangular: instead of making jobs of uniform size, scale them linearly from zero to twice the average size
@@ -138,6 +139,9 @@ my $filename = shift(@ARGV);
 my $basename = $filename; $basename =~ s/\.py$//;
 if ($label) { $label = "_$label"; }
 my $runme    = "python -i $filename " . join(' ', map("'$_'", @ARGV)) . " 2> /dev/null";
+if ($ENV{'CMSSW_VERSION'} =~ /1[2-9]_\d+_.*/ ) {
+    $runme =~ s/^python /python3 /;
+}
 if ($customize) {
     if (!(-f $customize)) {  print " *** File $customize not found *** \n"; exit(1); }
     $runme = "cat $customize - | $runme";
@@ -201,10 +205,10 @@ print @pythonFileInfo if $verbose > 1;
 close PYTHONFILEINFO;
 
 my @files = ();
-if (defined($dbsql)) {
-    print "Using input files from DBS Query $dbsql\n" if $verbose;
+if (defined($dasql)) {
+    print "Using input files from DBS Query $dasql\n" if $verbose;
     $maxfiles = 999999 unless defined($maxfiles);
-    @files = grep(m/\/store.*.root/, qx(dasgoclient --query='$dbsql' --limit $maxfiles));
+    @files = grep(m/\/store.*.root/, qx(dasgoclient --query='$dasql' --limit $maxfiles));
 } elsif (defined($dataset)) {
     print "Using input files from DBS Query for dataset $dataset \n" if $verbose;
     $maxfiles = 999999 unless defined($maxfiles);
@@ -242,6 +246,10 @@ if (defined($dbsql)) {
     } else {
         if (-d $filedir) { $filedir .= "/*.root"; }
         @files = map( "file:$_", glob($filedir) );
+        foreach (@files) {
+            s{file:/eos/user}{root://eosuser.cern.ch//eos/user};
+            s{file:/eos/cms/store}{/store};
+        }
     }
 } else {
     print "Using files in existing cfg file\n" if $verbose;
@@ -257,6 +265,7 @@ if ($AAA) {
 } elsif ($T0) {
     print "Using Tier0\n" if $verbose;
     foreach (@files) { s{^/store/}{root://eoscms//eos/cms/tier0/store/}; }
+    foreach (@files) { s{^file:/eos/cms/tier0/}{root://eoscms//eos/cms/tier0/}; }
 } elsif ($fnal) {
     print "Using cmsxrootd.fnal.gov redirector\n" if $verbose;
     foreach (@files) { s{^/store/}{root://cmsxrootd.fnal.gov//store/}; }
@@ -386,6 +395,18 @@ sub split_even {
     }
     return [@ret];
 }
+sub split_rrb {
+    my @x = @files;
+    my @ret = ();
+    foreach my $j ( 1 .. $jobs ) {
+        push @ret, [];
+    }
+    foreach my $i ( 0 .. $#files ) {
+        my $j = ($i % $jobs);
+        push @{$ret[$j]}, shift(@x);
+    }
+    return [@ret];
+}
 sub split_triang {
     my @x = @files;
     my $scale = scalar(@x)/($jobs*($jobs+1)/2);
@@ -454,7 +475,8 @@ if ($byrun) {
         # it's an eos file
         if ($f =~ m{^(/eos/cms)?/store/.*.root}) {
             my $dir = dirname($f);
-            my @eosls = qx{/afs/cern.ch/project/eos/installation/cms/bin/eos.select ls -l $dir};
+            $dir =~ s{^(/eos/cms)}{};
+            my @eosls = qx{ls -l /eos/cms$dir};
             foreach (@eosls) {
                 my (undef,undef,undef,undef,$size,undef,undef,undef,$base) = split(/\s+/) or next;
                 $file2size{"$dir/$base"} = $size;
@@ -550,13 +572,16 @@ if ($byrun) {
     }
     $splits = \@alljobs;
     $jobs = scalar(@alljobs);
+} elsif ($triangular) {
+    $splits = split_triang(); 
+} elsif ($rrb) {
+    $splits = split_rrb(); 
+} elsif ($evjob) {  # in this case, put all files in all jobs
+    $splits = [ map [@files], ( 1 .. $jobs ) ];
 } else {
-    $splits = ($triangular ? split_triang() : split_even());
+    $splits = split_even();
 }
 
-if ($evjob) {  # in this case, put all files in all jobs
-    $splits = [ map [@files], ( 1 .. $jobs ) ];
-}
 foreach my $j (1 .. $jobs) {
     my $pyfile = $basename . $label . "_job$j.py";
     print "Will create job $j, source $pyfile\n" if $verbose;
@@ -742,7 +767,7 @@ if (scalar(@outs) == 1) {
     $reportfile =~ s/\.root$/$label.report.txt/;
 }
 
-if (($bash or $lsf) and not ($pretend)) {
+if (($bash or $condor) and not ($pretend)) {
     my $pyfile = $basename . $label . "_report.sh";
     print "Will create reort script $pyfile\n" if $verbose;
 
@@ -821,8 +846,8 @@ EOF
     chmod 0755, $pyfile;
 }
 
-## make lsf driver scripts
-if ($lsf and not($pretend)) {
+## make condor driver scripts
+if ($condor and not($pretend)) {
     if (defined($eosoutdir)) {
         die "Bad EOS path $eosoutdir\n" unless ($eosoutdir =~ m{/eos/cms/store/.*});
         system("mkdir -p $eosoutdir") unless (-d $eosoutdir);
@@ -830,17 +855,17 @@ if ($lsf and not($pretend)) {
     }
 
     my $pyfile = $basename . $label . "_bsub.sh";
-    if ($lsf =~ m/condor.*/) {
+    if ($condor) {
         print "Condor!\n";
         $pyfile = $basename . $label . "_condor.sub";
         print "Will create condor submit file $pyfile\n" if $verbose;
-        die "Malformed --lsf condor option, it should be just 'condor' or 'condor-(number)[n](unit)', with unit = m|h|d|w." unless ($lsf =~ m/condor(-(\d+)n?([mhdw]))?/);
+        die "Malformed --condor condor option, it should be (number)[n](unit)', with unit = m|h|d|w, e.g. 4h" unless ($condor =~ m/((\d+)n?([mhdw]))?/);
     } else {
         print "Will create bash driver script source $pyfile\n" if $verbose;
     }
     next if $pretend;
     open OUT, "> $pyfile" or die "Can't write to $pyfile\n"; push @cleanup, $pyfile;
-    if ($lsf =~ m/condor(-(\d+)n?([mhdw]))?/) {
+    if ($condor =~ m/((\d+)n?([mhdw]))?/) {
         my ($numtime, $timeunit) = ("8", "h");
         if ($1) { $numtime = $2; $timeunit = $3 };
         my $time = $numtime;
@@ -855,18 +880,24 @@ if ($lsf and not($pretend)) {
             $runner = "/afs/cern.ch/user/g/gpetrucc/sh/cmsRunBatchEOS";
             $args .= "  $eosoutdir";
         }
-my $condoracc = "";
-my $condorflav = "";
-if (defined($ENV{'SCRAM_ARCH'})) {
-    if ($ENV{"SCRAM_ARCH"} =~ m/slc6_amd64.*/) {
-        $condorflav = 'requirements = (OpSysAndVer =?= "SLCern6")';
-    } elsif ($ENV{"SCRAM_ARCH"} =~ m/(cc|slc)7_amd64.*/) {
-        $condorflav = 'requirements = (OpSysAndVer =?= "CentOS7")';
-    } else {
-        die "Unsupported SCRAM_ARCH = ".$ENV{'SCRAM_ARCH'};
+        my $condoracc = "";
+        my $condorflav = "";
+        if (defined($ENV{'SCRAM_ARCH'})) {
+        if ($ENV{"SCRAM_ARCH"} =~ m/slc6_amd64.*/) {
+            $condorflav = 'requirements = (OpSysAndVer =?= "SLCern6")';
+        } elsif ($ENV{"SCRAM_ARCH"} =~ m/(cc|slc)7_amd64.*/) {
+            $condorflav = 'requirements = (OpSysAndVer =?= "CentOS7")';
+        } elsif ($ENV{"SCRAM_ARCH"} =~ m/el[89]_amd64.*/) {
+            $condorflav = '';
+            if ($ENV{"SCRAM_ARCH"} =~ m/el8_amd64.*/) {
+                print "Will use submission script for EL8 within EL9\n";
+                $runner .= '8';
+            }
+        } else {
+            die "Unsupported SCRAM_ARCH = ".$ENV{'SCRAM_ARCH'};
+        }
     }
-}
-if (defined($cmst3)) { $condoracc = '+AccountingGroup = "group_u_CMST3.all"' }
+    if (defined($cmst3)) { $condoracc = '+AccountingGroup = "group_u_CMST3.all"' }
 #use_x509userproxy = \$ENV(X509_USER_PROXY)
 print OUT <<EOF;
 Universe = vanilla
@@ -880,6 +911,7 @@ request_memory = $condormem
 transfer_output_files = ""
 +MaxRuntime = $time
 $condoracc
+$condorflav
 
 Arguments = $args ${basename}${label}_\$(Job).py
 Queue Job from (
@@ -892,9 +924,9 @@ EOF
             my $jfile = $basename . $label . "_job$j.py";
             my $lfile = $basename . $label . "_job$j.log";
             if (defined($eosoutdir)) {
-                print OUT "~/sh/cmsBSubEOS -$lsf $eosoutdir $jfile\n"; push @cleanup, "$lfile.[0-9]*";
+                print OUT "~/sh/cmsBSubEOS -$condor $eosoutdir $jfile\n"; push @cleanup, "$lfile.[0-9]*";
             } else {
-                print OUT "~/sh/cmsBSubAFS -$lsf $jfile\n"; push @cleanup, "$lfile.[0-9]*";
+                print OUT "~/sh/cmsBSubAFS -$condor $jfile\n"; push @cleanup, "$lfile.[0-9]*";
             }
         }
     }

@@ -39,6 +39,13 @@ function vgme {
  if [[ "$2" != "" ]]; then LOG="$LOG.$2"; fi
  valgrind --tool=memcheck --leak-check=no --show-reachable=no $VGSUPP --num-callers=50 --track-fds=no cmsRun  $CFG 2>&1 | tee memcheck-$LOG
 }
+function vgmex {
+ LOG="$(basename $1).log"
+ if [[ "$2" != "" ]]; then LOG="$LOG.$(basename $2)"; fi
+ valgrind --tool=memcheck --leak-check=no --show-reachable=no --num-callers=50 --track-fds=no $* 2>&1 | tee memcheck-$LOG
+}
+
+
 
 function igm {
  CFG=$1
