@@ -1,15 +1,17 @@
 #include <ROOT/RDataFrame.hxx>
 #include <ROOT/RDF/HistoModels.hxx>
 #include <ROOT/RDF/RInterface.hxx>
+#include <ROOT/RDF/RLoopManager.hxx>
 #include <ROOT/RDFHelpers.hxx>
 #include <ROOT/TThreadExecutor.hxx>
 #include <ROOT/RLogger.hxx>
 #include <ROOT/TSeq.hxx>
 #include <ROOT/TThreadExecutor.hxx>
-#include <TSystem.h>
 #include <TH1.h>
 #include <TH2.h>
 #include <TH3.h>
+#include <TStopwatch.h>
+#include <TSystem.h>
 #include <atomic>
 #include <condition_variable>
 #include <memory>
@@ -504,7 +506,8 @@ int main(int argc, char** argv) {
   std::vector<ROOT::ELogLevel> verbosityLevels{
       ROOT::ELogLevel::kWarning, ROOT::ELogLevel::kInfo, ROOT::ELogLevel::kDebug, ROOT::ELogLevel::kDebug + 20};
   std::string perfFifo;
-  bool systematics = false, run = false, parallel = false, mergeDeclares = false, postponeVary = false;
+  bool systematics = false, run = false, bookAndRun = false, parallel = false, mergeDeclares = false,
+       postponeVary = false;
   for (;;) {
     int this_option_optind = optind ? optind : 1;
     int option_index = 0;
@@ -512,6 +515,7 @@ int main(int argc, char** argv) {
                                            {"threads", required_argument, nullptr, 'j'},
                                            {"syst", no_argument, nullptr, 'S'},
                                            {"run", no_argument, nullptr, 'r'},
+                                           {"book-and-run", no_argument, nullptr, 'R'},
                                            {"verbose", no_argument, nullptr, 'v'},
                                            {"rdfVerbose", no_argument, nullptr, 'V'},
                                            {"perf-fifo", required_argument, nullptr, 'P'},
@@ -521,7 +525,7 @@ int main(int argc, char** argv) {
                                            {"merge-declares", no_argument, nullptr, 'M'},
                                            {nullptr, 0, nullptr, 0}};
 
-    int optc = getopt_long(argc, argv, "n:j:P:SvVhrJMp", long_options, &option_index);
+    int optc = getopt_long(argc, argv, "n:j:P:SvVhrJMpR", long_options, &option_index);
     if (optc == -1)
       break;
 
@@ -546,6 +550,9 @@ int main(int argc, char** argv) {
         break;
       case 'S':
         systematics = true;
+        break;
+      case 'R':
+        bookAndRun = true;
         break;
       case 'r':
         run = true;
@@ -588,13 +595,18 @@ int main(int argc, char** argv) {
   std::vector<std::vector<ROOT::RDF::RNode>> allNodes(nSamples);
   std::vector<AllFutures> allFutures(nSamples);
   std::vector<ROOT::RDF::RResultHandle> allCounts;
+  std::vector<ULong64_t> completedCounts(nSamples, 0);
   perf_start(perfFifo);
-  if (nThreads == 0 || !parallel) {
+  if (nThreads == 0 || !(parallel || bookAndRun)) {
     auto t0 = std::chrono::high_resolution_clock::now();
     unsigned int iSample = 0;
     for (const auto& source : json["sources"]) {
       auto& df = allDfs[iSample];
       doSource(source, df, allNodes[iSample], allFutures[iSample], systematics && !postponeVary, verbose);
+      if (bookAndRun) {
+        allCounts.push_back(df->Count());
+        completedCounts[iSample] = allCounts.back().GetValue<ULong64_t>();  // triggers the run
+      }
       if ((++iSample) >= nSamples)
         break;
     }
@@ -610,6 +622,53 @@ int main(int argc, char** argv) {
     std::cout << "Serially booked " << nSamples << " sources "
               << (systematics ? "with systematics" : "without systematics") << " in " << dt(t1, t0) << ", "
               << dt(t1, tZ) << " including initialization." << std::endl;
+  } else if (bookAndRun) {
+    TStopwatch sw;
+    sw.Start();
+    auto t0 = std::chrono::high_resolution_clock::now();
+    std::vector<std::thread> threads;
+    std::vector<unsigned long> tstart(nSamples, 0);
+    for (unsigned int iSample = 0; iSample < nSamples; ++iSample) {
+      auto& source = json["sources"][iSample];
+#if 0      
+      threads.emplace_back([&, iSample]() {
+        doSource(source, allDfs[iSample], allNodes[iSample], allFutures[iSample], systematics, verbose);
+        // trigger a JIT
+        ROOT::Detail::RDF::RLoopManager().Jit();
+        // record start t
+        unsigned long tmillis =
+            std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::high_resolution_clock::now() - tZ)
+                .count();
+        tstart[iSample] = tmillis;
+        completedCounts[iSample] = allDfs[iSample]->Count().GetValue();  // triggers the run
+      });
+#else
+      doSource(source, allDfs[iSample], allNodes[iSample], allFutures[iSample], systematics, verbose);
+      // trigger a JIT
+      ROOT::Detail::RDF::RLoopManager().Jit();
+      // record start t
+      unsigned long tmillis =
+          std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::high_resolution_clock::now() - tZ).count();
+      tstart[iSample] = tmillis;
+      threads.emplace_back([&, iSample]() {
+        completedCounts[iSample] = allDfs[iSample]->Count().GetValue();  // triggers the run
+      });
+      ;
+#endif
+    }
+    for (auto& t : threads) {
+      t.join();
+    }
+    sw.Stop();
+    auto t1 = std::chrono::high_resolution_clock::now();
+    float cpu = sw.CpuTime() / (std::max(0.001, sw.RealTime()));
+    auto tfirst = std::min_element(tstart.begin(), tstart.end()),
+         tlast = std::max_element(tstart.begin(), tstart.end());
+    std::cout << "Parallely booked " << nSamples << " sources "
+              << (systematics ? "with systematics" : "without systematics") << " in " << dt(t1, t0) << ", "
+              << dt(t1, tZ) << " including initialization. CPU: " << cpu << " " << std::endl;
+    std::cout << "First source started at " << *tfirst << " ms, last source started at " << *tlast << " ms "
+              << std::endl;
   } else {
     auto t0 = std::chrono::high_resolution_clock::now();
     ROOT::TThreadExecutor pool;
@@ -627,7 +686,7 @@ int main(int argc, char** argv) {
       std::cout << "Booked variations for " << nSamples << " sources in " << dt(t1b, t1a) << std::endl;
     }
     auto t1 = std::chrono::high_resolution_clock::now();
-    std::cout << "Parallelly booked " << nSamples << " sources "
+    std::cout << "Parallely booked " << nSamples << " sources "
               << (systematics ? "with systematics" : "without systematics") << " in " << dt(t1, t0) << ", "
               << dt(t1, tZ) << " including initialization." << std::endl;
   }
@@ -647,14 +706,20 @@ int main(int argc, char** argv) {
     assert(allCounts.size() == nSamples);
     std::cout << "Executing graphs for " << nSamples << " sources with " << nThreads << " threads" << std::endl;
     auto t3 = std::chrono::high_resolution_clock::now();
+    ROOT::Detail::RDF::RLoopManager().Jit();
+    TStopwatch sw;
+    sw.Start();
+    auto tj = std::chrono::high_resolution_clock::now();
     ROOT::RDF::RunGraphs(allCounts);
     auto t4 = std::chrono::high_resolution_clock::now();
+    sw.Stop();
+    float cpu = sw.CpuTime() / (std::max(0.001, sw.RealTime()));
     unsigned long count = 0;
     for (auto& c : allCounts) {
       count += c.GetValue<ULong64_t>();
     }
     std::cout << "Executed " << nSamples << " sources with a total of " << count << " events in " << dt(t4, t3)
-              << std::endl;
+              << "(JIT " << dt(tj, t3) << ", noJIT " << dt(t4, tj) << ", CPU: " << cpu << " )" << std::endl;
   }
   return 0;
 }
