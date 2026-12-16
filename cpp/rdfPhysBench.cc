@@ -38,9 +38,8 @@ auto bookDummyObject(T& df, const std::string& name, int avgNumber) {
               {"n" + name, "rdfentry_"})
       .Define(
           name + "_eta", [avgNumber](UInt_t n) { return ROOT::VecOps::Linspace<float>(-2.5, 2.5, n); }, {"n" + name})
-      .Define(name + "_phi",
-              [avgNumber](UInt_t n) { return ROOT::VecOps::Linspace<float>(-M_PI, 2.0 * M_PI, n); },
-              {"n" + name})
+      .Define(
+          name + "_phi", [avgNumber](UInt_t n) { return ROOT::VecOps::Linspace<float>(-M_PI, M_PI, n); }, {"n" + name})
       .Define(name + "_mass", [avgNumber](UInt_t n) { return ROOT::RVecF(n, 1.5f); }, {"n" + name})
       .Define(name + "_pdgId", [avgNumber](UInt_t n) { return ROOT::RVecI(n, 37); }, {"n" + name})
       .Define(name + "_charge", [avgNumber](UInt_t n) { return ROOT::RVecI(n, 0); }, {"n" + name})
@@ -447,8 +446,8 @@ unsigned long wasteTime(unsigned int seed, unsigned int waste) {
 
 int main(int argc, char** argv) {
   // declare command line options
-  unsigned int nSelections = 1, nSamples = 1, nEras = 1, nEvents = 10000, nThreads = 0, verbose = 0, nWaste = 0;
-  bool systematics = false, trees = false, cpp = false;
+  unsigned int nSelections = 1, nSamples = 1, nEras = 1, nEvents = 1000, nThreads = 0, verbose = 0, nWaste = 0;
+  bool systematics = false, trees = false, existingTrees = false, cpp = false, noRun = false;
   std::vector<ROOT::ELogLevel> verbosityLevels{
       ROOT::ELogLevel::kWarning, ROOT::ELogLevel::kInfo, ROOT::ELogLevel::kDebug, ROOT::ELogLevel::kDebug + 20};
   std::string perfFifo, outputDir = ".";
@@ -464,14 +463,16 @@ int main(int argc, char** argv) {
                                            {"syst", no_argument, nullptr, 'S'},
                                            {"verbose", no_argument, nullptr, 'v'},
                                            {"trees", no_argument, nullptr, 't'},
+                                           {"existing-trees", no_argument, nullptr, '1'},
                                            {"waste", required_argument, nullptr, 'w'},
                                            {"out", required_argument, nullptr, 'o'},
                                            {"perf-fifo", required_argument, nullptr, 'P'},
                                            {"cpp", no_argument, nullptr, 'c'},
+                                           {"no-run", no_argument, nullptr, 'p'},
                                            {"help", no_argument, nullptr, 'h'},
                                            {nullptr, 0, nullptr, 0}};
 
-    int optc = getopt_long(argc, argv, "s:n:e:N:j:w:P:o:Svhtc", long_options, &option_index);
+    int optc = getopt_long(argc, argv, "s:n:e:N:j:w:P:o:Svhtcp1", long_options, &option_index);
     if (optc == -1)
       break;
 
@@ -503,6 +504,9 @@ int main(int argc, char** argv) {
       case 'S':
         systematics = true;
         break;
+      case 'p':
+        noRun = true;
+        break;
       case 'v':
         if (verbose < verbosityLevels.size() - 1) {
           verbose++;
@@ -513,6 +517,9 @@ int main(int argc, char** argv) {
         break;
       case 't':
         trees = true;
+        break;
+      case '1':
+        existingTrees = true;
         break;
       case 'c':
         cpp = true;
@@ -535,7 +542,7 @@ int main(int argc, char** argv) {
   gInterpreter->Declare("#include <ROOT/RVec.hxx>");
   std::cout << "Running with " << nSelections << " selections, " << nSamples << " samples (" << nEras << " eras), "
             << nEvents << " events, and " << (nThreads == 0 ? "thread safety" : std::to_string(nThreads) + " threads")
-            << (systematics ? ", with systematics" : "")
+            << (cpp ? " using C++ lambdas" : "") << (systematics ? ", with systematics" : "")
             << (verbose ? ", verbosity " + std::to_string(verbose) : std::string("")) << std::endl;
   ROOT::RLogScopedVerbosity logSentry(ROOT::Detail::RDF::RDFLogChannel(), verbosityLevels[verbose]);
   std::vector<std::unique_ptr<ROOT::RDataFrame>> allDfs;
@@ -546,19 +553,24 @@ int main(int argc, char** argv) {
   std::vector<ROOT::RDF::RResultHandle> allCounts;
   std::vector<unsigned long> allWasteTimes;
   auto t0 = std::chrono::high_resolution_clock::now();
-  for (unsigned int sample = 0; sample < nSamples; ++sample) {
-    allDfs.push_back(std::make_unique<ROOT::RDataFrame>(nEvents));
-    nanoDfs.push_back(bookDummyNano(allDfs.back()->Define("xsec", []() { return 1.0f; })));
-    allCounts.push_back(nanoDfs.back().Count());
-  }
-  if (trees) {
-    std::cout << "Writing out dummy trees for each sample..." << std::endl;
+  if (existingTrees) {
+    std::cout << "Using existing dummy trees for each sample..." << std::endl;
+    trees = true;
+  } else {
     for (unsigned int sample = 0; sample < nSamples; ++sample) {
-      nanoDfs[sample].Snapshot("Events", outputDir + "/dummy_" + std::to_string(sample) + ".root");
+      allDfs.push_back(std::make_unique<ROOT::RDataFrame>(nEvents));
+      nanoDfs.push_back(bookDummyNano(allDfs.back()->Define("xsec", []() { return 1.0f; })));
+      allCounts.push_back(nanoDfs.back().Count());
     }
-    allDfs.clear();
-    nanoDfs.clear();
-    allCounts.clear();
+    if (trees) {
+      std::cout << "Writing out dummy trees for each sample..." << std::endl;
+      for (unsigned int sample = 0; sample < nSamples; ++sample) {
+        nanoDfs[sample].Snapshot("Events", outputDir + "/dummy_" + std::to_string(sample) + ".root");
+      }
+      allDfs.clear();
+      nanoDfs.clear();
+      allCounts.clear();
+    }
   }
   FILE* perfFifoFile = nullptr;
   if (!perfFifo.empty()) {
@@ -657,13 +669,17 @@ int main(int argc, char** argv) {
   // create and execute a dummy RDF to force a JIT
   auto ndummy = ROOT::RDataFrame(1).Count().GetValue();
   auto t3 = std::chrono::high_resolution_clock::now();
-  ROOT::RDF::RunGraphs(allCounts);
+  if (!noRun) {
+    ROOT::RDF::RunGraphs(allCounts);
+  }
   auto t4 = std::chrono::high_resolution_clock::now();
   double tcreate = std::chrono::duration_cast<std::chrono::microseconds>(t1 - t0).count() / 1000.0;
   double tbook = std::chrono::duration_cast<std::chrono::microseconds>(t2 - t1).count() / 1000.0;
   double tjit = std::chrono::duration_cast<std::chrono::microseconds>(t3 - t2).count() / 1000.0;
   double trun = std::chrono::duration_cast<std::chrono::microseconds>(t4 - t3).count() / 1000.0;
-  printf("Time to create: %7.4f s (%7.2f ms per sample)\n", tcreate / 1000.0, tcreate / nSamples);
+  if (!existingTrees) {
+    printf("Time to create: %7.4f s (%7.2f ms per sample)\n", tcreate / 1000.0, tcreate / nSamples);
+  }
   printf("Time to book  : %7.4f s (%7.2f ms per sample, %7.2f ms per selection)\n",
          tbook / 1000.0,
          tbook / nSamples,
@@ -683,10 +699,12 @@ int main(int argc, char** argv) {
          tjit / 1000.0,
          tjit / nSamples,
          tjit / (nSamples * nSelections));
-  printf("Time to run   : %7.4f s (%7.2f ms per sample, %7.2f ms per selection)\n",
-         trun / 1000.0,
-         trun / nSamples,
-         trun / (nSamples * nSelections));
+  if (!noRun) {
+    printf("Time to run   : %7.4f s (%7.2f ms per sample, %7.2f ms per selection)\n",
+           trun / 1000.0,
+           trun / nSamples,
+           trun / (nSamples * nSelections));
+  }
 
   return 0;
 }
