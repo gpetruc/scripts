@@ -312,7 +312,7 @@ auto bookDummySelection(T& df0, const std::string& name, int selIndex, int eraIn
   // now let's do some more random but realistic operations
   auto df6 = df5.Define("minMll",
                         std::string() + "auto minMll = std::numeric_limits<float>::max();" +
-                            "for (size_t i = 0, n = GoodMuon_pt.size(); i < n; ++i) {" +
+                            "for (size_t i = 0, n = GoodMuon_p4.size(); i < n; ++i) {" +
                             "   for (size_t j = i + 1; j < n; ++j) {" +
                             "      if (GoodMuon_charge[i] * GoodMuon_charge[j] >= 0) continue;" +
                             "      minMll = std::min<float>((GoodMuon_p4[i] + GoodMuon_p4[j]).M(), minMll);" + "   }" +
